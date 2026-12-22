@@ -38,9 +38,26 @@ export const KITEWELL_CONTRACT_SPEC = Object.freeze({
     builder_count: { args: [], result: "u32", read: true },
     get_builder: { args: ["address"], result: "Option<string>", read: true },
     get_admin: { args: [], result: "Option<address>", read: true },
+    endorsement_counts: {
+      args: ["address"],
+      result: "EndorsementCounts",
+      read: true,
+    },
+    has_endorsed: { args: ["address", "address"], result: "bool", read: true },
+    list_endorsers: {
+      args: ["address", "u32", "u32"],
+      result: "Vec<address>",
+      read: true,
+    },
     register: { args: ["address", "string"], result: "Result<(), Error>", read: false },
     unregister: { args: ["address"], result: "Result<(), Error>", read: false },
     set_paused: { args: ["address", "bool"], result: "Result<(), Error>", read: false },
+    endorse: { args: ["address", "address"], result: "Result<(), Error>", read: false },
+    revoke_endorsement: {
+      args: ["address", "address"],
+      result: "Result<(), Error>",
+      read: false,
+    },
   }),
 });
 
@@ -55,6 +72,10 @@ export const CONTRACT_ERROR_MESSAGES = Object.freeze({
   4: "Registration is paused by the lab admin. Unpause it to register.",
   5: "There is no pending admin to accept.",
   6: "This builder is not registered, so there is nothing to remove.",
+  7: "A builder cannot endorse themselves.",
+  8: "This endorsement is already recorded.",
+  9: "There is no endorsement to revoke.",
+  10: "This builder has already given the maximum number of endorsements.",
 });
 
 /**
@@ -88,6 +109,9 @@ function toScVal(type, value) {
   }
   if (type === "string") {
     return StellarSdk.nativeToScVal(value, { type: "string" });
+  }
+  if (type === "u32") {
+    return StellarSdk.nativeToScVal(value, { type: "u32" });
   }
   return StellarSdk.nativeToScVal(value);
 }
@@ -241,6 +265,10 @@ export function createKitewellClient({
     builderCount: () => read("builder_count"),
     getBuilder: (address) => read("get_builder", [address]),
     getAdmin: () => read("get_admin"),
+    endorsementCounts: (address) => read("endorsement_counts", [address]),
+    hasEndorsed: (from, to) => read("has_endorsed", [from, to]),
+    listEndorsers: (address, start, limit) =>
+      read("list_endorsers", [address, start, limit]),
 
     /**
      * Read every value the Lab tab renders in one parallel round.
@@ -265,5 +293,8 @@ export function createKitewellClient({
       invoke(publicKey, "unregister", [publicKey], signer),
     setPaused: (admin, paused, signer) =>
       invoke(admin, "set_paused", [admin, paused], signer),
+    endorse: (from, to, signer) => invoke(from, "endorse", [from, to], signer),
+    revokeEndorsement: (from, to, signer) =>
+      invoke(from, "revoke_endorsement", [from, to], signer),
   };
 }
