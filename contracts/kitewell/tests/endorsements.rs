@@ -10,7 +10,6 @@ use soroban_sdk::{
     vec, Address, Env, IntoVal, Map, String, Val, Vec,
 };
 
-
 const GIVEN_CAP: u32 = 10;
 
 fn setup() -> (Env, KitewellClient<'static>, Address) {
@@ -195,10 +194,7 @@ fn endorse_rejects_self() {
     let a = Address::generate(&env);
     register(&client, &env, &a, "ada");
 
-    assert_eq!(
-        client.try_endorse(&a, &a),
-        Err(Ok(Error::SelfEndorsement))
-    );
+    assert_eq!(client.try_endorse(&a, &a), Err(Ok(Error::SelfEndorsement)));
     assert_eq!(client.endorsement_counts(&a), counts(0, 0));
 }
 
@@ -211,10 +207,7 @@ fn endorse_rejects_repeat_pair() {
     register(&client, &env, &b, "gus");
 
     client.endorse(&a, &b);
-    assert_eq!(
-        client.try_endorse(&a, &b),
-        Err(Ok(Error::AlreadyEndorsed))
-    );
+    assert_eq!(client.try_endorse(&a, &b), Err(Ok(Error::AlreadyEndorsed)));
     assert_eq!(client.endorsement_counts(&a), counts(0, 1));
     assert_eq!(client.endorsement_counts(&b), counts(1, 0));
 }
@@ -233,7 +226,10 @@ fn endorse_and_revoke_blocked_while_paused() {
 
     let c = Address::generate(&env);
     // Registration is also paused, so use the already-registered pair.
-    assert_eq!(client.try_revoke_endorsement(&a, &b), Err(Ok(Error::Paused)));
+    assert_eq!(
+        client.try_revoke_endorsement(&a, &b),
+        Err(Ok(Error::Paused))
+    );
     assert!(client.has_endorsed(&a, &b));
 
     client.set_paused(&admin, &false);
@@ -480,10 +476,7 @@ fn rejected_endorse_publishes_nothing() {
     let a = Address::generate(&env);
     register(&client, &env, &a, "ada");
 
-    assert_eq!(
-        client.try_endorse(&a, &a),
-        Err(Ok(Error::SelfEndorsement))
-    );
+    assert_eq!(client.try_endorse(&a, &a), Err(Ok(Error::SelfEndorsement)));
     assert!(env.events().all().events().is_empty());
 }
 
@@ -525,8 +518,11 @@ fn count_invariants_hold_after_mixed_sequence() {
 fn endorsement_error_discriminants_are_appended() {
     assert_eq!(Error::EmptyName as u32, 1);
     assert_eq!(Error::NotRegistered as u32, 6);
-    assert_eq!(Error::SelfEndorsement as u32, 7);
-    assert_eq!(Error::AlreadyEndorsed as u32, 8);
-    assert_eq!(Error::NotEndorsed as u32, 9);
-    assert_eq!(Error::EndorsementCap as u32, 10);
+    assert_eq!(Error::AlreadyHasRole as u32, 7);
+    assert_eq!(Error::RoleNotHeld as u32, 8);
+    assert_eq!(Error::LastAdmin as u32, 9);
+    assert_eq!(Error::SelfEndorsement as u32, 10);
+    assert_eq!(Error::AlreadyEndorsed as u32, 11);
+    assert_eq!(Error::NotEndorsed as u32, 12);
+    assert_eq!(Error::EndorsementCap as u32, 13);
 }

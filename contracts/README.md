@@ -10,7 +10,11 @@ On-chain builder check-in for the Kitewell Testnet experience.
 | `get_admin()` | Returns the current admin, if initialised |
 | `propose_admin(admin, new_admin)` | Current admin proposes a successor |
 | `accept_admin(new_admin)` | Pending admin accepts and takes over |
-| `set_paused(admin, paused)` | Admin-only pause / unpause toggle |
+| `set_paused(admin, paused)` | Pause / unpause toggle for an admin or pauser |
+| `grant_role(admin, address, role)` | Admin grants `Admin`, `Pauser`, or `Moderator` |
+| `revoke_role(admin, address, role)` | Admin revokes a role |
+| `has_role(address, role)` | Whether an address holds a role |
+| `list_role_members(role, start, limit)` | Page addresses that hold a role |
 | `lab_name()` | Returns `"Kitewell"` |
 | `builder_count()` | Number of unique registered builders |
 | `register(caller, name)` | Auth-gated check-in; stores nickname |
@@ -52,9 +56,9 @@ counters they touch. Reads never extend TTL, so a long-idle registry can still
 require a write to keep entries live.
 
 **Endorsements.** `endorse(from, to)` requires `from`'s auth, both addresses
-registered, and an unpaused registry. Self-endorsement (`7`) and a repeat of
-the same pair (`8`) are rejected. Each builder may give at most 10
-endorsements at once (`EndorsementCap`, `10`). Storage keeps one persistent
+registered, and an unpaused registry. Self-endorsement (`10`) and a repeat of
+the same pair (`11`) are rejected. Each builder may give at most 10
+endorsements at once (`EndorsementCap`, `13`). Storage keeps one persistent
 pair entry per `(from, to)` plus a received-count and a given-count per
 address, so no entry grows with the number of endorsements. `list_endorsers`
 pages by scanning the builder index for live pairs and uses the same page cap
@@ -62,36 +66,49 @@ as `list_builders`. `start` past the end and `limit` of zero return an empty
 page.
 
 **Unregister and endorsements.** `unregister` eagerly deletes every live pair
-that names the leaving builder, then rebuilds the remaining builders'
-received/given counters from the pairs that are still live. The leaving
-builder's counters are removed. A later re-register therefore starts at zero
-and does not revive old endorsements. If a pair row disappears while the
-stored counters still include it, `has_endorsed` and `list_endorsers` follow
-the live pair, and the next endorse or revoke that touches either address
-rebuilds those counters from live pairs before applying the write.
+that names the leaving builder and decrements the remaining party's received
+or given counter for each deleted pair. The leaving builder's counters are
+removed. A later re-register therefore starts at zero and does not revive
+old endorsements. If a pair row disappears while the stored counters still
+include it, `has_endorsed` and `list_endorsers` follow the live pair, and
+the next endorse or revoke that touches either address rebuilds those
+counters from live pairs before applying the write.
 
 ## Admin transfer (two-step)
 
-`init(admin)` stores the admin once and cannot be called again. To hand control
-to a new address without a single irreversible call, use the two-step flow:
+`init(admin)` stores the admin once, grants that address the `Admin` role, and
+cannot be called again. Authority is stored per address as `Admin`, `Pauser`,
+or `Moderator`. `grant_role` / `revoke_role` are admin-only and require the
+admin's auth. `has_role` and `list_role_members` are permissionless reads.
+
+A shared admin guard replaces the old load-and-compare checks.
+`propose_admin` still requires an admin. `set_paused` accepts either an admin
+or a pauser. A contract deployed before roles existed still treats the
+instance `ADMIN` key as `Admin`.
+
+To hand control to a new address without a single irreversible call, use the
+two-step flow:
 
 1. **Propose.** The current admin calls
    `propose_admin(admin, new_admin)`. It requires `admin.require_auth()` and
-   checks the signer against the stored `ADMIN`; on mismatch it returns
+   checks that the signer holds `Admin`; on mismatch it returns
    `NotAdmin` (3). On success `new_admin` is recorded as *pending* and the
    current admin keeps full control. Proposing again simply overwrites the
    pending address.
 2. **Accept.** The pending address calls `accept_admin(new_admin)`. It requires
    `new_admin.require_auth()` and must match the pending address; a different
    signer returns `NotAdmin` (3). If nothing is pending it returns the new
-   `NoPendingAdmin` (5). On success `new_admin` becomes the live `ADMIN` and the
-   pending slot is cleared.
+   `NoPendingAdmin` (5). On success `new_admin` becomes the live `ADMIN`, the
+   `Admin` role moves to the successor, the previous admin loses that role,
+   and the pending slot is cleared.
 
 Because control only moves on the second step, a typo in the proposed address
 leaves the current admin in charge, and the old admin loses admin-only rights
-(such as `set_paused`) the moment the transfer completes. `get_admin()` reads
-the current admin (or `None` before `init`). Multisig admins and timelocks are
-out of scope.
+(such as `grant_role`) the moment the transfer completes. The last admin
+cannot revoke its own `Admin` role (`LastAdmin`, 9). `get_admin()` reads the
+current admin (or `None` before `init`). Role writes extend persistent TTL;
+an expired pauser entry does not keep pause rights. Multisig admins and
+timelocks are out of scope.
 
 ## Events
 
@@ -104,6 +121,8 @@ only on success: a call that returns an error (`EmptyName`, `Paused`,
 |-------|--------|------|--------------|
 | `register` | `("register", caller)` | `(name, is_new)` | every successful `register` |
 | `paused` | `("paused",)` | `paused` (`bool`) | every successful `set_paused` |
+| `role_granted` | `("role_granted", address)` | `Role` | every successful role grant |
+| `role_revoked` | `("role_revoked", address)` | `Role` | every successful role revoke |
 | `endorse` | `("endorse", from, to)` | empty map | every successful `endorse` |
 | `revoke` | `("revoke", from, to)` | empty map | every successful `revoke_endorsement` |
 
@@ -203,3 +222,15 @@ After deploy, the frontend Lab tab reads `lab_name()`, `builder_count()`, and
 Reads and registration use the public Testnet RPC
 (`https://soroban-testnet.stellar.org`, env-overridable via
 `SOROBAN_RPC_URL` on both backend and frontend).
+
+### Workspace verification
+
+Run `npm run test:contracts` from the repository root to test all four crates.
+Set `REGISTRY_PROP_CASES` to increase the number of deterministic registry
+sequences. A failure reports its seed and a reduced sequence of operations.
+The registry cost test compares native SDK CPU estimates with checked-in
+limits. Run `npm run build:contracts` to build all Wasm artifacts.
+
+The registry's one-time `init` call requires the configured admin's
+authorization. Sign initialization with that account when deploying a new
+instance.

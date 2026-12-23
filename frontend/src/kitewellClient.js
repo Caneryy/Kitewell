@@ -14,9 +14,6 @@ import * as StellarSdk from "@stellar/stellar-sdk";
  * this client declares (or the Lab needs) has moved, changed arity, or gone.
  */
 
-/** Public Stellar RPC endpoint for Soroban reads + invokes. */
-export const SOROBAN_RPC_URL = "https://soroban-testnet.stellar.org";
-
 /** Read-only invokes need a funded-looking source; the zero address works. */
 export const ZERO_ADDRESS =
   "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
@@ -49,8 +46,13 @@ export const KITEWELL_CONTRACT_SPEC = Object.freeze({
       result: "Vec<address>",
       read: true,
     },
+    has_role: { args: ["address", "Role"], result: "bool", read: true },
+    list_role_members: { args: ["Role", "u32", "u32"], result: "Vec<address>", read: true },
     register: { args: ["address", "string"], result: "Result<(), Error>", read: false },
     unregister: { args: ["address"], result: "Result<(), Error>", read: false },
+    rename: { args: ["address", "string"], result: "Result<(), Error>", read: false },
+    propose_admin: { args: ["address", "address"], result: "Result<(), Error>", read: false },
+    accept_admin: { args: ["address"], result: "Result<(), Error>", read: false },
     set_paused: { args: ["address", "bool"], result: "Result<(), Error>", read: false },
     endorse: { args: ["address", "address"], result: "Result<(), Error>", read: false },
     revoke_endorsement: {
@@ -58,6 +60,8 @@ export const KITEWELL_CONTRACT_SPEC = Object.freeze({
       result: "Result<(), Error>",
       read: false,
     },
+    grant_role: { args: ["address", "address", "Role"], result: "Result<(), Error>", read: false },
+    revoke_role: { args: ["address", "address", "Role"], result: "Result<(), Error>", read: false },
   }),
 });
 
@@ -72,10 +76,13 @@ export const CONTRACT_ERROR_MESSAGES = Object.freeze({
   4: "Registration is paused by the lab admin. Unpause it to register.",
   5: "There is no pending admin to accept.",
   6: "This builder is not registered, so there is nothing to remove.",
-  7: "A builder cannot endorse themselves.",
-  8: "This endorsement is already recorded.",
-  9: "There is no endorsement to revoke.",
-  10: "This builder has already given the maximum number of endorsements.",
+  7: "That address already holds this role.",
+  8: "That address does not hold this role.",
+  9: "The last admin cannot revoke its own Admin role.",
+  10: "A builder cannot endorse themselves.",
+  11: "This endorsement is already recorded.",
+  12: "There is no endorsement to revoke.",
+  13: "This builder has already given the maximum number of endorsements.",
 });
 
 /**
@@ -111,7 +118,12 @@ function toScVal(type, value) {
     return StellarSdk.nativeToScVal(value, { type: "string" });
   }
   if (type === "u32") {
-    return StellarSdk.nativeToScVal(value, { type: "u32" });
+    return StellarSdk.nativeToScVal(Number(value), { type: "u32" });
+  }
+  if (type === "Role") {
+    return StellarSdk.xdr.ScVal.scvVec([
+      StellarSdk.xdr.ScVal.scvSymbol(String(value)),
+    ]);
   }
   return StellarSdk.nativeToScVal(value);
 }
@@ -145,18 +157,25 @@ function assertContractId(contractId) {
  *
  * @param {object} options
  * @param {string} options.contractId Deployed contract id (C…).
- * @param {string} [options.networkPassphrase] Passphrase used to build and
- *   submit invokes; defaults to Testnet.
- * @param {string} [options.rpcUrl] Soroban RPC URL.
+ * @param {string} options.networkPassphrase Passphrase used to build and
+ *   submit invokes; required (from the captured network context).
+ * @param {string} options.rpcUrl Soroban RPC URL; required (from the captured
+ *   network context). No Testnet default is applied.
  * @param {object} [options.server] Injected Soroban RPC server (tests).
  */
 export function createKitewellClient({
   contractId,
-  networkPassphrase = StellarSdk.Networks.TESTNET,
-  rpcUrl = SOROBAN_RPC_URL,
+  networkPassphrase,
+  rpcUrl,
   server,
 } = {}) {
   assertContractId(contractId);
+  if (!server && (typeof rpcUrl !== "string" || !rpcUrl.trim())) {
+    throw new Error("An RPC URL from the active network context is required.");
+  }
+  if (typeof networkPassphrase !== "string" || !networkPassphrase.trim()) {
+    throw new Error("A network passphrase from the active network context is required.");
+  }
 
   const contract = new StellarSdk.Contract(contractId);
   const rpc = server || new StellarSdk.rpc.Server(rpcUrl);
@@ -291,10 +310,20 @@ export function createKitewellClient({
       invoke(publicKey, "register", [publicKey, name], signer),
     unregister: (publicKey, signer) =>
       invoke(publicKey, "unregister", [publicKey], signer),
+    rename: (publicKey, newName, signer) =>
+      invoke(publicKey, "rename", [publicKey, newName], signer),
+    proposeAdmin: (admin, newAdmin, signer) =>
+      invoke(admin, "propose_admin", [admin, newAdmin], signer),
+    acceptAdmin: (newAdmin, signer) =>
+      invoke(newAdmin, "accept_admin", [newAdmin], signer),
     setPaused: (admin, paused, signer) =>
       invoke(admin, "set_paused", [admin, paused], signer),
     endorse: (from, to, signer) => invoke(from, "endorse", [from, to], signer),
     revokeEndorsement: (from, to, signer) =>
       invoke(from, "revoke_endorsement", [from, to], signer),
+    grantRole: (admin, address, role, signer) =>
+      invoke(admin, "grant_role", [admin, address, role], signer),
+    revokeRole: (admin, address, role, signer) =>
+      invoke(admin, "revoke_role", [admin, address, role], signer),
   };
 }

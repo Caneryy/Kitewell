@@ -83,13 +83,13 @@ describe("simulateEndorsement", () => {
       new StellarSdk.Account(USER, "7")
     );
     sorobanServerMock.simulateTransaction.mockResolvedValue({
-      error: "Error(Contract, #8)",
+      error: "Error(Contract, #11)",
     });
 
     await expect(
       simulateEndorsement(USER, CONTRACT_ID, TARGET, "endorse")
     ).resolves.toMatchObject({
-      error: "Error(Contract, #8)",
+      error: "Error(Contract, #11)",
       returnValue: null,
     });
     expect(signTransactionMock).not.toHaveBeenCalled();
