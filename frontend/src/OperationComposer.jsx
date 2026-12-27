@@ -46,7 +46,7 @@ function buildEntryFromForm(type, values, source) {
   return entry;
 }
 
-export default function OperationComposer({ publicKey, balances = [], showToast }) {
+export default function OperationComposer({ publicKey, balances = [], showToast, network }) {
   const [formType, setFormType] = useState("payment");
   const [formValues, setFormValues] = useState(() => getOperationDefaults("payment"));
   const [formSource, setFormSource] = useState("");
@@ -181,8 +181,8 @@ export default function OperationComposer({ publicKey, balances = [], showToast 
     try {
       const imported =
         text.startsWith("{") || text.startsWith("[")
-          ? importCompositionJson(text)
-          : importOperationsFromXdr(text);
+          ? importCompositionJson(text, { passphrase: network?.passphrase })
+          : importOperationsFromXdr(text, network?.passphrase);
       const withIds = imported.map((entry) => {
         nextId.current += 1;
         return { ...entry, id: nextId.current };
@@ -204,7 +204,7 @@ export default function OperationComposer({ publicKey, balances = [], showToast 
       return showToast?.("Add at least one operation before exporting.", "error");
     }
     try {
-      setExportText(exportCompositionJson(operations));
+      setExportText(exportCompositionJson(operations, { network }));
       showToast?.("Composition JSON is ready to copy.", "success");
     } catch (err) {
       setError(err.message || "Export failed.");

@@ -17,6 +17,7 @@ import {
   parseXlmToStroops,
 } from "./accountReserve";
 import { paymentMemoFields } from "./paymentMemo";
+import { buildOperationFromEntry } from "./operationRegistry";
 import { ORDER_BOOK_LEVELS, orderBookView } from "./orderBook";
 import {
   groupOutgoingSponsorships,

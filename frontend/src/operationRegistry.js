@@ -1,6 +1,6 @@
 import * as StellarSdk from "@stellar/stellar-sdk";
 import { Buffer } from "buffer";
-import { getActiveNetwork } from "./network";
+import { DEFAULT_NETWORK_ID, NETWORKS } from "./network";
 import { formatTrustlineLimit } from "./trustlineLimitFormat";
 
 /**
@@ -1430,11 +1430,11 @@ export function deriveRequiredSigners(entries = [], transactionSource) {
 }
 
 /** Export the composer operation list in the documented JSON envelope. */
-export function exportCompositionJson(entries, { memo = null } = {}) {
+export function exportCompositionJson(entries, { memo = null, network } = {}) {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error("Add at least one operation before exporting.");
   }
-  const network = getActiveNetwork();
+  const activeNetwork = network ?? NETWORKS[DEFAULT_NETWORK_ID];
   const operations = entries.map((entry) => {
     const copy = {};
     for (const [key, value] of Object.entries(entry)) {
@@ -1448,8 +1448,8 @@ export function exportCompositionJson(entries, { memo = null } = {}) {
     {
       format: "kitewell-composition",
       version: 1,
-      network: network.passphrase,
-      networkId: network.id,
+      network: activeNetwork.passphrase,
+      networkId: activeNetwork.id,
       ...(memo ? { memo } : {}),
       operations,
     },
@@ -1462,7 +1462,10 @@ export function exportCompositionJson(entries, { memo = null } = {}) {
  * Import a composition from JSON produced by {@link exportCompositionJson}.
  * A file exported for a different network passphrase is refused.
  */
-export function importCompositionJson(text, { passphrase = getActiveNetwork().passphrase } = {}) {
+export function importCompositionJson(
+  text,
+  { passphrase = NETWORKS[DEFAULT_NETWORK_ID].passphrase } = {}
+) {
   let data;
   try {
     data = JSON.parse(String(text ?? ""));
@@ -1753,7 +1756,10 @@ function normalizeSignerObject(signer) {
  * Import operations from a pasted transaction envelope XDR by reversing the
  * registry. Unknown (e.g. Soroban host function) operation types are refused.
  */
-export function importOperationsFromXdr(xdr, passphrase = getActiveNetwork().passphrase) {
+export function importOperationsFromXdr(
+  xdr,
+  passphrase = NETWORKS[DEFAULT_NETWORK_ID].passphrase
+) {
   const envelope = typeof xdr === "string" ? xdr.trim() : "";
   if (!envelope) throw new Error("Paste a transaction envelope XDR first.");
 
