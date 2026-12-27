@@ -42,6 +42,9 @@ import { isBackendSubmitEnabled } from "./submitModeSetting";
 export const ZERO_ADDRESS =
   "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
+const POLL_ATTEMPTS = 15;
+const POLL_INTERVAL_MS = 2000;
+
 /**
  * Contract spec subset used by the frontend.
  *

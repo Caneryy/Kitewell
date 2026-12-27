@@ -397,6 +397,13 @@ export const MAX_KITEWELL_EVENTS = 200;
 const ZERO_ADDRESS =
   "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
+const POLL_ATTEMPTS = 15;
+const POLL_INTERVAL_MS = 2000;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function scOptionToNative(scVal) {
   if (!scVal) return null;
   const native = StellarSdk.scValToNative(scVal);
@@ -434,29 +441,6 @@ function kitewellClient(contractId, context) {
     rpcUrl: ctx.rpcUrl,
     networkId: ctx.id,
   });
-}
-
-/** Run a built Soroban transaction through the shared runner with Freighter. */
-async function runWithFreighter(transaction, publicKey, label, extraOptions = {}) {
-  try {
-    return await runSorobanTransaction(transaction, freighterSigner(publicKey), {
-      server: getActiveRpcServer(),
-      networkPassphrase: currentPassphrase(),
-      label,
-      ...extraOptions,
-    });
-  } catch (error) {
-    if (
-      error instanceof SorobanRunnerError &&
-      error.phase === "sign" &&
-      error.cause
-    ) {
-      // Preserve the signer's typed rejection (for example Freighter's
-      // cancelled error) instead of wrapping it in a plain runner error.
-      throw error.cause;
-    }
-    throw error;
-  }
 }
 
 /** Send prepared XDR to Freighter and return the signed transaction. */
@@ -1700,11 +1684,7 @@ export async function simulateRegisterBuilder(publicKey, contractId, name, optio
  * @param {string} contractId - The contract's C… address
  * @returns {Promise<{ hash: string, confirmed: boolean }>}
  */
-export async function acceptAdminWithFreighter(
-  publicKey,
-  contractId,
-  expectedPassphrase = currentPassphrase()
-) {
+export async function acceptAdminWithFreighter(publicKey, contractId) {
   if (!StellarSdk.StrKey.isValidEd25519PublicKey(publicKey)) {
     throw new Error("Pending admin address is invalid.");
   }
