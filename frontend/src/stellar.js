@@ -1071,7 +1071,7 @@ export async function getAccountSnapshot(publicKey) {
 
   const account = await getServer().loadAccount(publicKey);
 
-  let offers;
+  let offers = [];
   try {
     const offersResponse = await getServer()
       .offers()
@@ -1632,46 +1632,6 @@ export async function getTrades(
       : null,
   };
 }
-
-function tradeOperationId(trade) {
-  const raw = typeof trade?.id === "string" ? trade.id.trim() : "";
-  const match = raw.match(/^(\d+)(?:-\d+)?$/);
-  return match ? match[1] : null;
-}
-
-function tradeLedger(trade) {
-  const operationId = tradeOperationId(trade);
-  if (!operationId) return null;
-  try {
-    const ledger = BigInt(operationId) >> 32n;
-    return ledger > 0n && ledger <= BigInt(Number.MAX_SAFE_INTEGER)
-      ? Number(ledger)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function tradeExplorerLink(trade, network = getActiveNetwork()) {
-  const hash =
-    typeof trade?.transaction_hash === "string"
-      ? trade.transaction_hash.trim()
-      : "";
-  if (!hash) return null;
-  if (network?.explorerBase) {
-    return `${String(network.explorerBase).replace(/\/$/, "")}/tx/${hash}`;
-  }
-  if (network?.horizonUrl) {
-    return `${String(network.horizonUrl).replace(/\/$/, "")}/transactions/${hash}`;
-  }
-  return null;
-}
-
-async function defaultFetchTradeOperation(operationId) {
-  return getServer().operations().operation(operationId).call();
-}
-
-export { tradeExplorerLink, tradeLedger, tradeOperationId };
 
 const transactionDetailRequests = new Map();
 
@@ -2252,39 +2212,6 @@ export async function getAccountTrades(publicKey, { limit = 10, cursor } = {}) {
   if (cursor) builder = builder.cursor(cursor);
   const response = await builder.call();
   const records = response.records || [];
-  const mapped = await Promise.all(
-    records.map(async (trade) => {
-      const operationId = tradeOperationId(trade);
-      let transactionHash = null;
-      if (operationId) {
-        try {
-          const operation = await defaultFetchTradeOperation(operationId);
-          transactionHash = operation?.transaction_hash ?? null;
-        } catch {
-          transactionHash = null;
-        }
-      }
-      return {
-        id: trade.id,
-        ledger: tradeLedger(trade),
-        transaction_hash: transactionHash,
-        ledger_close_time: trade.ledger_close_time,
-        offer_id: trade.offer_id,
-        base_account: trade.base_account,
-        base_amount: trade.base_amount,
-        base_asset_type: trade.base_asset_type,
-        base_asset_code: trade.base_asset_code,
-        base_asset_issuer: trade.base_asset_issuer,
-        counter_account: trade.counter_account,
-        counter_amount: trade.counter_amount,
-        counter_asset_type: trade.counter_asset_type,
-        counter_asset_code: trade.counter_asset_code,
-        counter_asset_issuer: trade.counter_asset_issuer,
-        price: trade.price,
-        base_is_seller: trade.base_is_seller,
-      };
-    })
-  );
   return {
     records: await addTradeSettlement(records, defaultFetchOperation),
     nextCursor: records.length > 0

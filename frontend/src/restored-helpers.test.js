@@ -34,13 +34,16 @@ describe("restored Soroban RPC health helper", () => {
   it("reports a reachable RPC and its latest ledger", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url) => ({
-        ok: true,
-        json: async () =>
-          String(url).includes("getHealth")
-            ? { result: { body: { status: "SUCCESS" } } }
-            : { result: { body: { sequence: 1234 } } },
-      }))
+      vi.fn(async (_url, init) => {
+        const { method } = JSON.parse(init.body);
+        return {
+          ok: true,
+          json: async () =>
+            method === "getHealth"
+              ? { result: { status: "HEALTHY" } }
+              : { result: { sequence: 1234 } },
+        };
+      })
     );
 
     const result = await checkSorobanRpcHealth();
@@ -48,7 +51,7 @@ describe("restored Soroban RPC health helper", () => {
     expect(result).toMatchObject({
       ok: true,
       description: "reachable",
-      latestLedger: { sequence: 1234 },
+      latestLedger: 1234,
       error: null,
     });
   });
@@ -59,6 +62,7 @@ describe("restored Soroban RPC health helper", () => {
     const result = await checkSorobanRpcHealth();
 
     expect(result.ok).toBe(false);
-    expect(result.description).toContain("offline");
+    expect(result.description).toBe("unreachable");
+    expect(result.error).toContain("offline");
   });
 });
