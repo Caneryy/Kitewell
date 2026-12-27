@@ -360,9 +360,11 @@ const TABS = [
   "Decode",
   "Issuer",
   "Web auth",
+  "Anchor",
   "Offers",
   "Lab",
   "Contract data",
+  "Contract invoke",
   "Commit-reveal",
   "Portfolio",
   "Full export",
@@ -379,6 +381,8 @@ const LabAdminPanel = lazy(() => import("./LabAdminPanel"));
 const LabContractState = lazy(() => import("./LabContractState"));
 const AccountPortfolio = lazy(() => import("./AccountPortfolio"));
 const ContractInspector = lazy(() => import("./ContractInspector"));
+const ContractInvokePanel = lazy(() => import("./ContractInvokePanel"));
+const AnchorTransferPanel = lazy(() => import("./AnchorTransferPanel"));
 const CommitRevealPanel = lazy(() => import("./CommitRevealPanel"));
 const AccountOperationExport = lazy(() => import("./AccountOperationExport"));
 function readHideZeroAssetsPreference() {
@@ -6006,6 +6010,26 @@ export default function App() {
     updateSendForm({ destination, amount: "" });
     setActiveTab("Send");
     showToast("Destination copied to the Send form.", "info");
+  };
+
+  const handlePrepareWithdrawalPayment = (draft) => {
+    updateSendForm({
+      destination: draft.destination,
+      amount: draft.amount || "",
+      assetKey: draft.assetKey || "native",
+      memo: draft.memo || "",
+      memoType: draft.memoType || "text",
+    });
+    setActiveTab("Send");
+    showToast("Anchor withdrawal prepared in the Send form.", "info");
+  };
+
+  const handleNavigateToAnchorAssetTrustline = (asset) => {
+    if (asset?.code && asset?.assetIssuer) {
+      setTrustForm({ code: asset.code, issuer: asset.assetIssuer, limit: "1000000" });
+    }
+    setActiveTab("Assets");
+    showToast(`Add the ${asset?.code || "asset"} trustline in Assets first.`, "info");
   };
 
   const activateTab = (tab) => {
@@ -11910,6 +11934,36 @@ export default function App() {
                 initialContractId={activeContractId || ""}
                 publicKey={publicKey}
                 networkContext={captureNetworkContext(getActiveNetwork())}
+              />
+            </PanelBoundary>
+          )}
+
+          {activeTab === "Contract invoke" && (
+            <PanelBoundary name="Contract invoke" networkId={networkId}>
+              <ContractInvokePanel
+                key={`${activeContractId}-${networkId}-${getActiveNetwork().rpcUrl}`}
+                initialContractId={activeContractId || ""}
+                publicKey={publicKey}
+                networkId={networkId}
+                networkContext={captureNetworkContext(getActiveNetwork())}
+                walletName={walletName}
+                onToast={showToast}
+              />
+            </PanelBoundary>
+          )}
+
+          {activeTab === "Anchor" && (
+            <PanelBoundary name="Anchor transfers" networkId={networkId}>
+              <AnchorTransferPanel
+                key={`${publicKey || "anon"}-${networkId}-${getActiveNetwork().horizonUrl}`}
+                publicKey={publicKey}
+                networkId={networkId}
+                networkContext={captureNetworkContext(getActiveNetwork())}
+                balances={balances}
+                walletName={walletName}
+                onPrepareWithdrawalPayment={handlePrepareWithdrawalPayment}
+                onNavigateToAssets={handleNavigateToAnchorAssetTrustline}
+                onToast={showToast}
               />
             </PanelBoundary>
           )}
