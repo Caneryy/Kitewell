@@ -373,7 +373,7 @@ const TABS = [
 const HOLDERS_PER_PAGE = 100;
 
 // Heavy panels are loaded on first use so the Lab entry chunk stays small (#833).
-const ComposePanel = lazy(() => import("./ComposePanel"));
+const OperationComposer = lazy(() => import("./OperationComposer"));
 const TransactionHashLookup = lazy(() => import("./TransactionHashLookup"));
 const MultisigCosignPanel = lazy(() => import("./MultisigCosignPanel"));
 const SignerPlanPanel = lazy(() => import("./SignerPlanPanel"));
@@ -8772,12 +8772,12 @@ export default function App() {
 
           {activeTab === "Compose" && (
             <PanelBoundary name="Compose" networkId={networkId}>
-              <ComposePanel
+              <OperationComposer
                 key={`${networkId}:${publicKey ?? ""}`}
                 publicKey={publicKey}
-                networkId={networkId}
+                balances={balances}
+                showToast={showToast}
                 network={activeNetwork}
-                contacts={contacts}
               />
             </PanelBoundary>
           )}
