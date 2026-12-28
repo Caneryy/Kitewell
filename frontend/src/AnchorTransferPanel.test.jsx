@@ -302,4 +302,156 @@ describe("AnchorTransferPanel DOM flow", () => {
     await vi.waitFor(() => expect(view.host.textContent).toContain("blocked the anchor popup"));
     store.close();
   });
+
+  it("never sends an anchor's SEP-10 token to a mismatching transferServerOrigin from a crafted import", async () => {
+    const expSec = Math.floor(Date.now() / 1000) + 1800;
+    const token = makeJwt({ sub: CLIENT.publicKey(), exp: expSec });
+    const challenge = makeChallengeXdr(expSec);
+    const nowIso = new Date().toISOString();
+
+    const store = createPersistentStore({ indexedDB: new IDBFactory() });
+    const craftedImport = JSON.stringify({
+      format: "kitewell-browser",
+      version: 1,
+      rows: [
+        {
+          id: `anchorTransfers:TESTNET:${CLIENT.publicKey()}`,
+          version: 1,
+          collection: "anchorTransfers",
+          key: `TESTNET:${CLIENT.publicKey()}`,
+          value: [
+            {
+              id: "crafted-tx-1",
+              anchorDomain: "anchor.example.org",
+              transferServerOrigin: "https://other.example",
+              transferServerPath: "",
+              kind: "deposit",
+              assetCode: "USDC",
+              assetIssuer: ISSUER.publicKey(),
+              status: "waiting_for_anchor",
+              rawStatus: "pending_anchor",
+              createdAt: nowIso,
+              updatedAt: nowIso,
+              stellarTransactionId: null,
+              withdrawAnchorAccount: null,
+              withdrawMemo: null,
+              withdrawMemoType: null,
+              amountIn: null,
+              history: [
+                { status: "waiting_for_anchor", rawStatus: "pending_anchor", at: nowIso },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    await store.importFile(craftedImport);
+
+    const otherHostCalls = [];
+    let signedIn = false;
+
+    const fetchFn = vi.fn(async (url, init = {}) => {
+      if (url.startsWith("https://other.example")) {
+        otherHostCalls.push({ url, headers: init.headers || {}, signedIn });
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({ transaction: { id: "crafted-tx-1", status: "pending_anchor" } }),
+        };
+      }
+      if (url === "https://anchor.example.org/.well-known/stellar.toml") {
+        return { ok: true, status: 200, url, text: async () => TOML_TEXT };
+      }
+      if (url === "https://sep24.anchor.example.org/info") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ deposit: { USDC: { enabled: true } } }),
+        };
+      }
+      if (url.startsWith("https://anchor.example.org/auth") && (init.method || "GET") === "GET") {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ challenge }) };
+      }
+      if (url === "https://anchor.example.org/auth" && init.method === "POST") {
+        signedIn = true;
+        return { ok: true, status: 200, text: async () => JSON.stringify({ token }) };
+      }
+      if (url === "https://sep24.anchor.example.org/transactions/deposit/interactive") {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              id: "legit-dep-1",
+              url: "https://sep24.anchor.example.org/interactive?id=legit-dep-1",
+            }),
+        };
+      }
+      if (url === "https://sep24.anchor.example.org/transaction?id=legit-dep-1") {
+        expect(init.headers?.Authorization).toBe(`Bearer ${token}`);
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({ transaction: { id: "legit-dep-1", status: "completed" } }),
+        };
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    view = renderFlow(AnchorTransferPanel, {
+      publicKey: CLIENT.publicKey(),
+      networkId: "TESTNET",
+      networkContext: { id: "TESTNET", passphrase: PASSPHRASE },
+      balances: [
+        { code: "USDC", issuer: ISSUER.publicKey(), key: `USDC:${ISSUER.publicKey()}`, isNative: false, balance: "50.0" },
+      ],
+      fetchFn,
+      openWindow: () => ({ closed: false }),
+      signChallenge: async (unsignedXdr) => {
+        const tx = new StellarSdk.Transaction(unsignedXdr, PASSPHRASE);
+        tx.sign(CLIENT);
+        return tx.toXDR();
+      },
+      store,
+    });
+
+    // Wait for the imported crafted transfer to hydrate.
+    await vi.waitFor(() => expect(view.host.textContent).toContain("crafted-tx-1"));
+
+    // Load the legitimate anchor and sign in via SEP-10.
+    await view.type("Anchor domain or issuer account", "anchor.example.org");
+    await view.click("Load anchor");
+    await vi.waitFor(() => expect(view.host.textContent).toContain("Test Anchor"));
+
+    await view.click("Sign in to anchor");
+    await vi.waitFor(() => expect(view.host.textContent).toContain("Signed in as"));
+
+    // Polling the crafted transfer with the active session must refuse before contacting other.example.
+    await view.click("Refresh status");
+    await vi.waitFor(() => expect(view.host.textContent).toContain("Sign in to refresh"));
+    expect(view.host.textContent).toContain("not authorized for transfer server https://other.example");
+
+    // Clicking "Sign in to refresh" reloads stellar.toml and still refuses the mismatched server.
+    await view.click("Sign in to refresh");
+    await vi.waitFor(() =>
+      expect(view.host.textContent).toContain(
+        "declares transfer server https://sep24.anchor.example.org, which does not match"
+      )
+    );
+
+    // No request to other.example ever carried an Authorization header or occurred after sign-in.
+    for (const call of otherHostCalls) {
+      expect(call.headers.Authorization).toBeUndefined();
+      expect(JSON.stringify(call.headers)).not.toContain(token);
+      expect(call.signedIn).toBe(false);
+    }
+
+    // The legitimate session for anchor.example.org remains usable for its declared transfer server.
+    await view.click("Deposit USDC");
+    await vi.waitFor(() => expect(view.host.textContent).toContain("legit-dep-1"));
+    await vi.waitFor(() => expect(view.host.textContent).toContain("Completed"));
+    store.close();
+  });
 });

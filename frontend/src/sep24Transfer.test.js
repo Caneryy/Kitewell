@@ -379,6 +379,27 @@ describe("startInteractiveTransfer", () => {
       })
     ).rejects.toThrow(/different Stellar network/i);
   });
+
+  it("refuses a session bound to a different transfer server URL", async () => {
+    const session = {
+      ...(await createSession()),
+      transferServerUrl: "https://sep24.anchor.example.org",
+    };
+    const fetchFn = vi.fn();
+
+    await expect(
+      startInteractiveTransfer({
+        transferServerUrl: "https://other.example",
+        kind: "deposit",
+        assetCode: "USDC",
+        account: CLIENT.publicKey(),
+        session,
+        fetchFn,
+        nowMs: NOW_MS,
+      })
+    ).rejects.toMatchObject({ code: "WEB_AUTH_REQUIRED" });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
 });
 
 describe("listenForInteractiveCompletion and prepareWithdrawalPayment", () => {

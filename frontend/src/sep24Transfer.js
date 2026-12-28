@@ -414,6 +414,16 @@ export async function startInteractiveTransfer({
     error.code = "WEB_AUTH_REQUIRED";
     throw error;
   }
+  if (
+    Object.prototype.hasOwnProperty.call(session, "transferServerUrl") &&
+    optionalHttpsUrl(session.transferServerUrl) !== base
+  ) {
+    const error = new Error(
+      "Refused: this web-auth session was issued for a different transfer server."
+    );
+    error.code = "WEB_AUTH_REQUIRED";
+    throw error;
+  }
   if (typeof fetchFn !== "function") {
     throw new Error("This session cannot make requests to the anchor.");
   }

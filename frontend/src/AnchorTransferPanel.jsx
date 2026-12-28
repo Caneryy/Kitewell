@@ -11,12 +11,15 @@ import {
 import {
   ANCHOR_TRANSFER_STATUSES,
   anchorTransferExplorerUrl,
+  buildTransferServerUrl,
   createAnchorTransferPoller,
   createAnchorTransferRecord,
   isTerminalAnchorStatus,
   loadAnchorTransfers,
   mergeAnchorTransferUpdate,
   removeAnchorTransfer,
+  sessionMatchesTransferServer,
+  transferServerUrlsMatch,
   upsertAnchorTransfer,
 } from "./anchorTransferTracker.js";
 import { persistentStore } from "./persistentStore.js";
@@ -206,7 +209,13 @@ export default function AnchorTransferPanel({
   );
 
   const currentDomain = anchorConfig?.homeDomain || "";
-  const currentSessionMeta = currentDomain ? sessionMetaByDomain[currentDomain] ?? null : null;
+  const rawSessionMeta = currentDomain ? sessionMetaByDomain[currentDomain] ?? null : null;
+  const currentSessionMeta =
+    rawSessionMeta &&
+    (!anchorConfig?.transferServerUrl ||
+      transferServerUrlsMatch(rawSessionMeta.transferServerUrl, anchorConfig.transferServerUrl))
+      ? rawSessionMeta
+      : null;
 
   async function handleLoadAnchor(event) {
     event?.preventDefault?.();
@@ -258,27 +267,35 @@ export default function AnchorTransferPanel({
         fetchFn,
         networkPassphrase: networkContext?.passphrase,
       });
-      sessionsRef.current.set(config.homeDomain, handle);
+      const boundSession = {
+        ...handle,
+        transferServerUrl: config.transferServerUrl || null,
+      };
+      sessionsRef.current.set(config.homeDomain, boundSession);
       setSessionMetaByDomain((prev) => ({
         ...prev,
         [config.homeDomain]: {
           subject: handle.session.subject,
           expiresAtMs: handle.session.expiresAtMs,
           expired: handle.session.expired,
+          transferServerUrl: boundSession.transferServerUrl,
         },
       }));
-      // Re-enable polling for transfers belonging to this anchor domain.
+      // Re-enable polling only for transfers whose stored server matches this anchor's declared transfer server.
       setAuthNeededById((prev) => {
         const next = { ...prev };
         for (const transfer of transfers) {
-          if (transfer.anchorDomain === config.homeDomain) {
+          if (
+            transfer.anchorDomain === config.homeDomain &&
+            sessionMatchesTransferServer(boundSession, transfer)
+          ) {
             delete next[transfer.id];
           }
         }
         return next;
       });
       onToast?.(`Signed in to ${config.homeDomain} (in memory only).`);
-      return handle;
+      return boundSession;
     } catch (err) {
       setAuthError(err?.message || "Anchor web authentication failed.");
       return null;
@@ -312,7 +329,11 @@ export default function AnchorTransferPanel({
     setTransferError("");
     setActivePopup(null);
     try {
-      const session = sessionsRef.current.get(anchorConfig.homeDomain) ?? null;
+      const existing = sessionsRef.current.get(anchorConfig.homeDomain) ?? null;
+      const session =
+        existing && transferServerUrlsMatch(existing.transferServerUrl, anchorConfig.transferServerUrl)
+          ? existing
+          : null;
       const started = await startInteractiveTransfer({
         transferServerUrl: anchorConfig.transferServerUrl,
         kind,
@@ -385,14 +406,23 @@ export default function AnchorTransferPanel({
     setTrackerError("");
     if (authNeededById[transfer.id]) {
       try {
+        const transferUrl = buildTransferServerUrl(transfer);
         const config =
-          anchorConfig?.homeDomain === transfer.anchorDomain
+          anchorConfig?.homeDomain === transfer.anchorDomain &&
+          transferServerUrlsMatch(anchorConfig.transferServerUrl, transferUrl)
             ? anchorConfig
             : await loadAnchorConfiguration({
                 domainOrIssuer: transfer.anchorDomain,
                 networkPassphrase: networkContext?.passphrase || "",
                 fetchFn,
               });
+        if (!transferServerUrlsMatch(config?.transferServerUrl, transferUrl)) {
+          const declared = config?.transferServerUrl || "none";
+          const message = `Refused: ${transfer.anchorDomain} declares transfer server ${declared}, which does not match this transfer's server (${transferUrl}).`;
+          setAuthNeededById((prev) => ({ ...prev, [transfer.id]: message }));
+          setTrackerError(message);
+          return;
+        }
         const handle = await signInToAnchor(config);
         if (!handle) return;
       } catch (err) {

@@ -13,6 +13,8 @@ import {
   mergeAnchorTransferUpdate,
   normalizeAnchorStatus,
   removeAnchorTransfer,
+  sessionMatchesTransferServer,
+  transferServerUrlsMatch,
   upsertAnchorTransfer,
 } from "./anchorTransferTracker.js";
 
@@ -251,6 +253,7 @@ describe("fetchAnchorTransactionStatus and createAnchorTransferPoller", () => {
     const poller = createAnchorTransferPoller({
       transfer: initial,
       getSession: () => ({
+        transferServerUrl: "https://sep24.anchor.example.org",
         isExpired: () => false,
         getAuthorizationHeader: () => "Bearer valid-token",
       }),
@@ -334,6 +337,7 @@ describe("fetchAnchorTransactionStatus and createAnchorTransferPoller", () => {
       fetchAnchorTransactionStatus({
         transfer,
         session: {
+          transferServerUrl: "https://sep24.anchor.example.org",
           isExpired: () => false,
           getAuthorizationHeader: () => "Bearer old",
           clear: cleared,
@@ -347,7 +351,10 @@ describe("fetchAnchorTransactionStatus and createAnchorTransferPoller", () => {
     const authRequests = [];
     const poller = createAnchorTransferPoller({
       transfer,
-      getSession: () => ({ isExpired: () => true }),
+      getSession: () => ({
+        transferServerUrl: "https://sep24.anchor.example.org",
+        isExpired: () => true,
+      }),
       fetchFn: vi.fn(),
       onAuthRequired: (item, err) => authRequests.push({ item, err }),
       documentTarget: { hidden: false, addEventListener: () => {}, removeEventListener: () => {} },
@@ -355,5 +362,94 @@ describe("fetchAnchorTransactionStatus and createAnchorTransferPoller", () => {
     poller.start();
     await vi.waitFor(() => expect(authRequests).toHaveLength(1));
     expect(poller.isRunning()).toBe(false);
+  });
+
+  it("refuses to send Authorization to a mismatching transfer server origin or path and treats it as AUTH_REQUIRED", async () => {
+    const craftedTransfer = createAnchorTransferRecord({
+      id: "tx-crafted-origin",
+      anchorDomain: "good-anchor.example",
+      transferServerUrl: "https://other.example",
+      kind: "deposit",
+      assetCode: "USDC",
+      rawStatus: "pending_anchor",
+      nowMs: NOW,
+    });
+    const wrongPathTransfer = createAnchorTransferRecord({
+      id: "tx-crafted-path",
+      anchorDomain: "good-anchor.example",
+      transferServerUrl: "https://sep24.good-anchor.example/other",
+      kind: "deposit",
+      assetCode: "USDC",
+      rawStatus: "pending_anchor",
+      nowMs: NOW,
+    });
+
+    const getAuthorizationHeader = vi.fn(() => "Bearer secret-jwt");
+    const clear = vi.fn();
+    const fetchFn = vi.fn();
+    const boundSession = {
+      transferServerUrl: "https://sep24.good-anchor.example/v1",
+      isExpired: () => false,
+      getAuthorizationHeader,
+      clear,
+    };
+
+    expect(transferServerUrlsMatch("https://sep24.good-anchor.example/v1/", "https://sep24.good-anchor.example/v1")).toBe(true);
+    expect(transferServerUrlsMatch("https://sep24.good-anchor.example/v1", "https://other.example")).toBe(false);
+    expect(sessionMatchesTransferServer(boundSession, craftedTransfer)).toBe(false);
+    expect(sessionMatchesTransferServer(boundSession, wrongPathTransfer)).toBe(false);
+
+    // Mismatching origin must reject with AUTH_REQUIRED without reading token, calling fetch, or clearing the valid session.
+    await expect(
+      fetchAnchorTransactionStatus({
+        transfer: craftedTransfer,
+        session: boundSession,
+        fetchFn,
+        nowMs: NOW,
+      })
+    ).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+
+    // Mismatching path on the same origin must also reject.
+    await expect(
+      fetchAnchorTransactionStatus({
+        transfer: wrongPathTransfer,
+        session: boundSession,
+        fetchFn,
+        nowMs: NOW,
+      })
+    ).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+
+    // Unbound session (no transferServerUrl) must also reject.
+    await expect(
+      fetchAnchorTransactionStatus({
+        transfer: craftedTransfer,
+        session: {
+          isExpired: () => false,
+          getAuthorizationHeader,
+          clear,
+        },
+        fetchFn,
+        nowMs: NOW,
+      })
+    ).rejects.toMatchObject({ code: "AUTH_REQUIRED" });
+
+    expect(getAuthorizationHeader).not.toHaveBeenCalled();
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+
+    // Poller stops and notifies onAuthRequired without contacting the mismatched origin.
+    const authRequests = [];
+    const poller = createAnchorTransferPoller({
+      transfer: craftedTransfer,
+      getSession: () => boundSession,
+      fetchFn,
+      onAuthRequired: (item, err) => authRequests.push({ item, err }),
+      documentTarget: { hidden: false, addEventListener: () => {}, removeEventListener: () => {} },
+    });
+    poller.start();
+    await vi.waitFor(() => expect(authRequests).toHaveLength(1));
+    expect(poller.isRunning()).toBe(false);
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(getAuthorizationHeader).not.toHaveBeenCalled();
   });
 });

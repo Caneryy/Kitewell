@@ -83,6 +83,42 @@ export function buildTransferServerUrl(transfer) {
   return `${origin}${path}`;
 }
 
+function normalizeTransferServerUrl(url) {
+  if (typeof url !== "string" || !url.trim()) return null;
+  try {
+    const parsed = new URL(url.trim());
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash
+    ) {
+      return null;
+    }
+    const path = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/$/, "");
+    return `${parsed.origin}${path}`;
+  } catch {
+    return null;
+  }
+}
+
+/** True when two HTTPS SEP-24 transfer server URLs match in origin and path. */
+export function transferServerUrlsMatch(left, right) {
+  const normalizedLeft = normalizeTransferServerUrl(left);
+  const normalizedRight = normalizeTransferServerUrl(right);
+  return Boolean(normalizedLeft && normalizedRight && normalizedLeft === normalizedRight);
+}
+
+/**
+ * True when an in-memory SEP-10 session handle is bound to the exact HTTPS
+ * transfer server (`origin + path`) stored on `transfer`.
+ */
+export function sessionMatchesTransferServer(session, transfer) {
+  if (!session || typeof session !== "object") return false;
+  return transferServerUrlsMatch(session.transferServerUrl, buildTransferServerUrl(transfer));
+}
+
 /** Explorer link for a transfer's Stellar transaction hash, or null. */
 export function anchorTransferExplorerUrl(networkId, transfer) {
   if (!transfer?.stellarTransactionId) return null;
@@ -247,8 +283,20 @@ export async function fetchAnchorTransactionStatus({
     throw new Error("This session cannot poll anchor transfer status.");
   }
 
+  const base = normalizeTransferServerUrl(buildTransferServerUrl(transfer));
+  if (!base) {
+    throw new Error("Transfer server URL must be a valid HTTPS origin and path.");
+  }
+
   const headers = { Accept: "application/json" };
   if (session) {
+    if (!sessionMatchesTransferServer(session, transfer)) {
+      const error = new Error(
+        `This web-auth session is not authorized for transfer server ${base}. Reload ${transfer.anchorDomain} and sign in again.`
+      );
+      error.code = "AUTH_REQUIRED";
+      throw error;
+    }
     if (typeof session.isExpired === "function" && session.isExpired(nowMs)) {
       const error = new Error(
         `Sign in to ${transfer.anchorDomain} again to refresh transfer ${transfer.id}.`
@@ -266,7 +314,6 @@ export async function fetchAnchorTransactionStatus({
     }
   }
 
-  const base = buildTransferServerUrl(transfer);
   const url = `${base}/transaction?id=${encodeURIComponent(transfer.id)}`;
   const response = await fetchFn(url, { method: "GET", headers });
   const text = await response.text();
