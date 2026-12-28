@@ -130,6 +130,25 @@ describe("decodeEndorsementCounts", () => {
     ).toEqual({ received: 5, given: 2 });
     expect(decodeEndorsementCounts(null)).toEqual({ received: 0, given: 0 });
   });
+
+  it("reads a value that is not a struct or array as zero", () => {
+    expect(decodeEndorsementCounts("7")).toEqual({ received: 0, given: 0 });
+    expect(decodeEndorsementCounts(7)).toEqual({ received: 0, given: 0 });
+  });
+});
+
+describe("describeBuilderLookup endorsements", () => {
+  it("carries the counts and the viewer's endorsement for a registered builder", () => {
+    expect(
+      describeBuilderLookup(REGISTERED, "cem", null, { received: 3, given: 1 }, true)
+    ).toMatchObject({ registered: true, received: 3, given: 1, hasEndorsed: true });
+  });
+
+  it("shows no endorsements for an address removed by a moderator", () => {
+    expect(
+      describeBuilderLookup(REGISTERED, null, { reason: 2 }, { received: 3, given: 1 }, true)
+    ).toMatchObject({ blocked: true, received: 0, given: 0, hasEndorsed: false });
+  });
 });
 
 describe("canEndorseFromLookup", () => {
