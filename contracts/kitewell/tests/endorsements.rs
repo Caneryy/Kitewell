@@ -1,23 +1,41 @@
 //! Builder-to-builder endorsements (#721).
 //!
-//! Each rule, the given-cap, unregister cleanup, list paging, and count
-//! invariants after mixed sequences are asserted against the public client.
+//! Each rule, the given and received caps, unregister and moderator cleanup,
+//! list paging, and count invariants after mixed sequences are asserted
+//! against the public client.
 
-use kitewell::{EndorsementCounts, Error, Kitewell, KitewellClient};
+use kitewell::{EndorsementCounts, Error, Kitewell, KitewellClient, Role};
 use soroban_sdk::{
     symbol_short,
-    testutils::{Address as _, Events as _},
+    testutils::{Address as _, Events as _, Ledger as _},
     vec, Address, Env, IntoVal, Map, String, Val, Vec,
 };
 
 const GIVEN_CAP: u32 = 10;
+const RECEIVED_CAP: u32 = 20;
 
-fn setup() -> (Env, KitewellClient<'static>, Address) {
+fn setup_with_admin() -> (Env, KitewellClient<'static>, Address, Address) {
     let env = Env::default();
     env.mock_all_auths();
-    let id = env.register(Kitewell, ());
+    let admin = Address::generate(&env);
+    let id = env.register(Kitewell, (admin.clone(),));
     let client = KitewellClient::new(&env, &id);
+    (env, client, id, admin)
+}
+
+fn setup() -> (Env, KitewellClient<'static>, Address) {
+    let (env, client, id, _) = setup_with_admin();
     (env, client, id)
+}
+
+/// Apply the most recently queued privileged action at its earliest ledger.
+fn execute_latest(env: &Env, client: &KitewellClient, caller: &Address) {
+    let page = client.pending_actions(&0, &50);
+    let pending = page.get(page.len() - 1).expect("queued action");
+    env.ledger().with_mut(|info| {
+        info.sequence_number = pending.earliest_ledger;
+    });
+    client.execute(caller, &pending.id);
 }
 
 fn register(client: &KitewellClient, env: &Env, address: &Address, name: &str) {
@@ -138,13 +156,10 @@ fn endorse_records_pair_and_both_counts() {
 
 #[test]
 fn endorse_requires_from_auth() {
-    let env = Env::default();
-    let id = env.register(Kitewell, ());
-    let client = KitewellClient::new(&env, &id);
+    let (env, client, _) = setup();
     let a = Address::generate(&env);
     let b = Address::generate(&env);
 
-    env.mock_all_auths();
     register(&client, &env, &a, "ada");
     register(&client, &env, &b, "gus");
     env.set_auths(&[]);
@@ -214,11 +229,9 @@ fn endorse_rejects_repeat_pair() {
 
 #[test]
 fn endorse_and_revoke_blocked_while_paused() {
-    let (env, client, _) = setup();
-    let admin = Address::generate(&env);
+    let (env, client, _, admin) = setup_with_admin();
     let a = Address::generate(&env);
     let b = Address::generate(&env);
-    client.init(&admin);
     register(&client, &env, &a, "ada");
     register(&client, &env, &b, "gus");
     client.endorse(&a, &b);
@@ -233,6 +246,7 @@ fn endorse_and_revoke_blocked_while_paused() {
     assert!(client.has_endorsed(&a, &b));
 
     client.set_paused(&admin, &false);
+    execute_latest(&env, &client, &admin);
     register(&client, &env, &c, "lin");
     client.set_paused(&admin, &true);
     assert_eq!(client.try_endorse(&a, &c), Err(Ok(Error::Paused)));
@@ -351,22 +365,48 @@ fn list_endorsers_pages_and_handles_edges() {
 }
 
 #[test]
-fn list_endorsers_respects_builder_page_cap() {
+fn received_cap_uses_dedicated_error() {
     let (env, client, _) = setup();
     let target = Address::generate(&env);
     register(&client, &env, &target, "star");
 
+    let mut endorsers = Vec::new(&env);
     let mut i = 0u32;
-    while i < 51 {
+    while i < RECEIVED_CAP {
         let from = Address::generate(&env);
         register(&client, &env, &from, "fan");
         client.endorse(&from, &target);
+        endorsers.push_back(from);
         i += 1;
     }
 
-    let page = client.list_endorsers(&target, &0, &100);
-    assert_eq!(page.len(), 50);
-    assert_eq!(client.endorsement_counts(&target).received, 51);
+    assert_eq!(client.endorsement_counts(&target).received, RECEIVED_CAP);
+    assert_eq!(client.list_endorsers(&target, &0, &100).len(), RECEIVED_CAP);
+
+    let extra = Address::generate(&env);
+    register(&client, &env, &extra, "extra");
+    assert_eq!(
+        client.try_endorse(&extra, &target),
+        Err(Ok(Error::EndorsementReceivedCap))
+    );
+    assert!(!client.has_endorsed(&extra, &target));
+    assert_eq!(client.endorsement_counts(&extra), counts(0, 0));
+    assert_eq!(client.endorsement_counts(&target).received, RECEIVED_CAP);
+
+    // A freed slot can be taken again, by revoke or by an endorser leaving.
+    let first = endorsers.get(0).unwrap();
+    client.revoke_endorsement(&first, &target);
+    client.endorse(&extra, &target);
+    assert!(client.has_endorsed(&extra, &target));
+
+    let second = endorsers.get(1).unwrap();
+    client.unregister(&second);
+    assert_eq!(
+        client.endorsement_counts(&target).received,
+        RECEIVED_CAP - 1
+    );
+    client.endorse(&first, &target);
+    assert_eq!(client.endorsement_counts(&target).received, RECEIVED_CAP);
 }
 
 #[test]
@@ -417,33 +457,69 @@ fn unregister_then_reregister_starts_with_clean_endorsements() {
 }
 
 #[test]
-fn lapsed_pair_ttl_does_not_block_repair_on_next_write() {
-    let (env, client, id) = setup();
+fn moderate_remove_clears_endorsements_like_unregister() {
+    let (env, client, _, admin) = setup_with_admin();
+    let moderator = Address::generate(&env);
+    client.grant_role(&admin, &moderator, &Role::Moderator);
+    execute_latest(&env, &client, &admin);
+
     let a = Address::generate(&env);
     let b = Address::generate(&env);
+    let c = Address::generate(&env);
     register(&client, &env, &a, "ada");
     register(&client, &env, &b, "gus");
+    register(&client, &env, &c, "lin");
 
     client.endorse(&a, &b);
-    assert_eq!(client.endorsement_counts(&a), counts(0, 1));
-    assert_eq!(client.endorsement_counts(&b), counts(1, 0));
+    client.endorse(&c, &b);
+    client.endorse(&b, &c);
+    client.endorse(&a, &c);
 
-    // Protocol 23+ auto-restores archived entries on access, so a TTL lapse
-    // is modelled here as a missing pair row while the counters still include
-    // it. That is the desync a unrestored archival would leave behind.
-    env.as_contract(&id, || {
-        env.storage()
-            .persistent()
-            .remove(&(symbol_short!("ENDORSE"), a.clone(), b.clone()));
-    });
+    client.moderate_remove(&moderator, &b, &1);
 
+    assert_eq!(client.get_builder(&b), None);
     assert!(!client.has_endorsed(&a, &b));
-    assert_eq!(client.endorsement_counts(&a).given, 1);
-    assert_eq!(client.endorsement_counts(&b).received, 1);
+    assert!(!client.has_endorsed(&c, &b));
+    assert!(!client.has_endorsed(&b, &c));
+    assert_eq!(client.endorsement_counts(&b), counts(0, 0));
+    assert_eq!(client.list_endorsers(&b, &0, &10).len(), 0);
 
-    // Re-endorsing rebuilds from live pairs first, so the stale counters
-    // drop and the new pair is counted once rather than twice.
+    // Endorsements between the remaining builders are untouched, and the
+    // slots the removed builder held are free again.
+    assert!(client.has_endorsed(&a, &c));
+    assert_eq!(client.endorsement_counts(&a), counts(0, 1));
+    assert_eq!(client.endorsement_counts(&c), counts(1, 0));
+    assert_eq!(client.list_endorsers(&c, &0, &10), vec![&env, a.clone()]);
+
+    // The removed address cannot be endorsed or endorse while it is gone.
+    assert_eq!(client.try_endorse(&a, &b), Err(Ok(Error::NotRegistered)));
+    assert_eq!(client.try_endorse(&b, &a), Err(Ok(Error::NotRegistered)));
+
+    // After the block is lifted it comes back with no old endorsements.
+    client.lift_block(&moderator, &b);
+    register(&client, &env, &b, "gus-again");
+    assert_eq!(client.endorsement_counts(&b), counts(0, 0));
+    assert!(!client.has_endorsed(&a, &b));
     client.endorse(&a, &b);
+    assert_eq!(client.endorsement_counts(&a), counts(0, 2));
+}
+
+#[test]
+fn moderate_remove_of_unregistered_address_leaves_endorsements_alone() {
+    let (env, client, _, admin) = setup_with_admin();
+    let moderator = Address::generate(&env);
+    client.grant_role(&admin, &moderator, &Role::Moderator);
+    execute_latest(&env, &client, &admin);
+
+    let a = Address::generate(&env);
+    let b = Address::generate(&env);
+    let stranger = Address::generate(&env);
+    register(&client, &env, &a, "ada");
+    register(&client, &env, &b, "gus");
+    client.endorse(&a, &b);
+
+    client.moderate_remove(&moderator, &stranger, &1);
+
     assert!(client.has_endorsed(&a, &b));
     assert_eq!(client.endorsement_counts(&a), counts(0, 1));
     assert_eq!(client.endorsement_counts(&b), counts(1, 0));
@@ -521,8 +597,11 @@ fn endorsement_error_discriminants_are_appended() {
     assert_eq!(Error::AlreadyHasRole as u32, 7);
     assert_eq!(Error::RoleNotHeld as u32, 8);
     assert_eq!(Error::LastAdmin as u32, 9);
-    assert_eq!(Error::SelfEndorsement as u32, 10);
-    assert_eq!(Error::AlreadyEndorsed as u32, 11);
-    assert_eq!(Error::NotEndorsed as u32, 12);
-    assert_eq!(Error::EndorsementCap as u32, 13);
+    assert_eq!(Error::Blocked as u32, 10);
+    assert_eq!(Error::InvalidDelay as u32, 15);
+    assert_eq!(Error::SelfEndorsement as u32, 16);
+    assert_eq!(Error::AlreadyEndorsed as u32, 17);
+    assert_eq!(Error::NotEndorsed as u32, 18);
+    assert_eq!(Error::EndorsementCap as u32, 19);
+    assert_eq!(Error::EndorsementReceivedCap as u32, 20);
 }
