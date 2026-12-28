@@ -73,6 +73,10 @@ describe("renameBuilderWithFreighter", () => {
       // Verify the transaction has invokeHostFunction operation
       expect(tx.operations).toHaveLength(1);
       expect(tx.operations[0].type).toBe("invokeHostFunction");
+      const invoke = tx.operations[0].func.value();
+      expect(invoke.functionName().toString()).toBe("rename");
+      expect(StellarSdk.scValToNative(invoke.args()[0])).toBe(TEST_PUBLIC_KEY);
+      expect(StellarSdk.scValToNative(invoke.args()[1])).toBe("new-name");
       
       // Return a prepared transaction
       return Promise.resolve(tx);
@@ -222,6 +226,9 @@ describe("renameBuilderWithFreighter", () => {
   it("trims whitespace from the name", async () => {
     mockPrepareTransaction.mockImplementation((tx) => {
       // The trimmed name should be used
+      const invoke = tx.operations[0].func.value();
+      expect(invoke.functionName().toString()).toBe("rename");
+      expect(StellarSdk.scValToNative(invoke.args()[1])).toBe("trimmed-name");
       return Promise.resolve(tx);
     });
     
